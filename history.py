@@ -3,6 +3,7 @@
 import math
 import os
 import sqlite3
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import astuple, dataclass
 from datetime import date, datetime, timedelta
@@ -14,7 +15,13 @@ from pad import Phase, Telemetry
 
 
 def data_dir():
-    return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "hojica"
+    if root := os.getenv("XDG_DATA_HOME"):
+        return Path(root) / "hojica"
+    if sys.platform == "win32":
+        return Path(os.environ["LOCALAPPDATA"]) / "Hojica"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Hojica"
+    return Path.home() / ".local/share/hojica"
 
 
 @dataclass(frozen=True)

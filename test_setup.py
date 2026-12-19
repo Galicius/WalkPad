@@ -3,6 +3,7 @@ import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import asyncio
 import json
+import sys
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -95,7 +96,25 @@ class Setup(unittest.IsolatedAsyncioTestCase):
                 Candidate("Pad X", "11:22:33:44:55:88"),
             ],
         )
-        self.scan.assert_awaited_once_with(return_adv=True, bluez={"adapter": "hci3"})
+        options = {"bluez": {"adapter": "hci3"}} if sys.platform == "linux" else {}
+        self.scan.assert_awaited_once_with(return_adv=True, **options)
+
+    async def test_corebluetooth_identifier_survives_relaunch(self):
+        address = "C9A80E85-4D47-4FCD-978C-A2114F9B8FFD"
+        self.nearby.clear()
+        self.nearby[address] = advertisement(address.lower(), "WalkingPad")
+        w = self.open()
+        w.setup_action.click()
+        await self.until(w.devices.isVisible)
+        self.assertEqual(w.devices.currentData(), address)
+        w.setup_action.click()
+        await self.until(lambda: self.client.write_gatt_char.await_count)
+        self.notify(IDLE)
+        await self.until(w.start.isEnabled)
+        await self.close(w)
+        w = self.open()
+        self.assertEqual(w.address, address)
+        self.assertEqual(w.setup_action.text(), "Connect")
 
     async def test_choose_validate_and_reconnect(self):
         w = self.open()
@@ -112,7 +131,10 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         w.try_demo.click()
         await self.until(lambda: self.client.write_gatt_char.await_count)
         self.assertEqual(self.client_factory.call_args.args[0].address.upper(), SECOND)
-        self.assertEqual(self.find.call_args.kwargs["bluez"], {"adapter": "hci3"})
+        if sys.platform == "linux":
+            self.assertEqual(self.find.call_args.kwargs["bluez"], {"adapter": "hci3"})
+        else:
+            self.assertNotIn("bluez", self.find.call_args.kwargs)
         self.notify(b"bad")
         self.notify(UNKNOWN)
         self.assertFalse(self.file.exists())
@@ -120,7 +142,8 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.notify(IDLE)
         await self.until(w.start.isEnabled)
         self.assertEqual(json.loads(self.file.read_text()), {"address": SECOND})
-        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        if os.name == "posix":
+            self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         await self.close(w)
 
         w = self.open()

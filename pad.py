@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 from dataclasses import dataclass
 from enum import Enum, auto
 from time import monotonic
@@ -20,7 +21,13 @@ DEFAULT_SPEED = 10
 
 def normalize_address(value: str) -> str:
     address = value.strip().upper()
-    return address if re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", address) else ""
+    mac = r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}"
+    uuid = r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}"
+    return address if re.fullmatch(f"{mac}|{uuid}", address) else ""
+
+
+def scan_options():
+    return {"bluez": {"adapter": ADAPTER}} if sys.platform == "linux" else {}
 
 
 @dataclass(frozen=True)
@@ -30,7 +37,7 @@ class Candidate:
 
 
 async def discover() -> list[Candidate]:
-    devices = await BleakScanner.discover(return_adv=True, bluez={"adapter": ADAPTER})
+    devices = await BleakScanner.discover(return_adv=True, **scan_options())
     candidates = {}
     for device, adv in devices.values():
         address = normalize_address(device.address)
@@ -368,7 +375,7 @@ class Controller:
         address = normalize_address(ADDRESS or address)
         if not self.sim and not address:
             self.warning = (
-                "Set WALKPAD_ADDRESS to your pad’s Bluetooth address and relaunch."
+                "Set WALKPAD_ADDRESS to your pad’s Bluetooth identifier and relaunch."
             )
             return
         self.warning = ""
@@ -396,7 +403,7 @@ class Controller:
             device = await BleakScanner.find_device_by_filter(
                 lambda d, ad: d.address.upper() == address,
                 timeout=9,
-                bluez={"adapter": ADAPTER},
+                **scan_options(),
             )
             if device is None:
                 self.warning = "WalkingPad not found. Check power and Bluetooth."

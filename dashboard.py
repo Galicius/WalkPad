@@ -43,7 +43,7 @@ QScrollArea, QWidget#canvas { background:transparent; border:none }
 QScrollBar:vertical { width:7px; background:transparent }
 QScrollBar::handle:vertical { background:#505052; border-radius:3px; min-height:25px }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0 }
-""".replace("CHEVRON", str(Path(__file__).with_name("assets") / "chevron.svg"))
+""".replace("CHEVRON", (Path(__file__).with_name("assets") / "chevron.svg").as_posix())
 
 METRICS = {
     "time": "Time",
