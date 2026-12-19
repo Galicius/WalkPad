@@ -1,0 +1,683 @@
+import asyncio
+import json
+import sys
+from pathlib import Path
+from time import monotonic
+
+from PySide6.QtCore import QEvent, QIODevice, QPointF, QRectF, QSaveFile, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QShortcut,
+)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QStackedLayout,
+    QVBoxLayout,
+    QWidget,
+)
+from qasync import QEventLoop
+
+from dashboard import PAGES, Board, dropdown, layouts, tool
+from dashboard import STYLE as BOARD_STYLE
+from history import History, data_dir
+from pad import ADDRESS, SPEEDS, Controller, Phase
+
+WHITE = "#f4f4f4"
+GREY = "#ababab"
+RED = "#ff6666"
+
+
+STYLE = """
+Window { background:#111 }
+QWidget { color:#eee; font: 14px 'Adwaita Sans' }
+QFrame#sidebar { background:#202020; border-radius:10px }
+QCheckBox { spacing:7px }
+QCheckBox::indicator { width:16px; height:16px; border:1px solid #858589; border-radius:5px; background:#303032 }
+QCheckBox::indicator:hover, QCheckBox::indicator:focus { border-color:#eee }
+QCheckBox::indicator:checked { background:#eee; border-color:#eee; image:url("CHECK_ICON") }
+QFrame#panel { border-radius:12px; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2a2a2b,stop:1 #111) }
+QPushButton { background:#303030; border:1px solid transparent; border-radius:10px; height:46px; padding:0 12px }
+QPushButton#nav { background:transparent; color:#bbb; text-align:left; height:36px; padding:0 7px }
+QPushButton#nav:checked,QPushButton#nav:hover {background:#393939;color:#fff}
+QPushButton#link { background:#505050; border-radius:8px }
+QPushButton#settings { background:transparent; color:#bbb; text-align:left }
+QPushButton#pad { background:#232323; border-radius:19px; height:36px; padding:0 24px }
+QPushButton#adjust { font-size:18px; border-radius:24px; min-width:62px }
+QPushButton#start, QPushButton#pause { background:#eee; color:#161616; font-size:16px }
+QPushButton#stop { background:#f56262; color:#210707; font-size:16px }
+QPushButton#settings:checked, QPushButton#settings:hover, QPushButton#pad:hover, QPushButton:hover {background:#414141}
+QPushButton#link:disabled { background:#333;color:#ddd }
+QPushButton#link:hover { background:#606060 }
+QPushButton#start:hover, QPushButton#pause:hover { background:white }
+QPushButton#stop:hover { background:#ff8080 }
+QPushButton:focus, QPushButton:pressed { border-color:#aaa }
+QPushButton#start:disabled, QPushButton#pause:disabled, QPushButton:disabled { background:#242424;color:#808080 }
+""".replace("CHECK_ICON", str(Path(__file__).with_name("assets") / "check.svg"))
+ICONS = {
+    "Home": "M3 11l9-8 9 8v10h-6v-7H9v7H3z",
+    "Statistics": "M4 20V10m8 10V4m8 16v-7",
+    "Deep statistics": "M2 14h5l4-10 4 16 3-9h4",
+    "Together": "M2 20v-2a6 6 0 0 1 12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4a3 3 0 0 1 0 6m1 3a5 5 0 0 1 5 5v2",
+    "link": "M10 13l4-4M8 11l-3 3a4 4 0 0 0 6 6l3-3M16 13l3-3a4 4 0 0 0-6-6l-3 3",
+    "settings": "M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
+    "start": "M6 4l13 8-13 8z",
+    "pause": "M8 5v14M16 5v14",
+    "stop": "M5 5h14v14H5z",
+}
+
+
+def button(text, name):
+    b = QPushButton(text)
+    b.setObjectName(name)
+    b.setCursor(Qt.PointingHandCursor)
+    if name == "nav":
+        name = text
+        b.setText(" " + text)
+    if name in ICONS:
+        color = "#eee" if name not in ("start", "pause", "stop") else "#191919"
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{ICONS[name]}" stroke="{color}" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg>'
+        icon = QPixmap(48, 48)
+        icon.fill(Qt.transparent)
+        with QPainter(icon) as painter:
+            QSvgRenderer(svg.encode()).render(painter)
+        b.setIcon(QIcon(icon))
+    return b
+
+
+def label(text, size, color=WHITE):
+    field = QLabel(text)
+    field.setStyleSheet(f"font-size:{size}px;color:{color}")
+    field.setAlignment(Qt.AlignCenter)
+    return field
+
+
+def product_photo(name, *, compact=False):
+    image = QImage(str(Path(__file__).with_name("assets") / name))
+    if image.isNull():
+        return QPixmap()
+    if compact:
+        image = image.copy(0, 285, 1280, 575)
+    # Fade the white studio backdrop at display time. Keep the original JPEG intact.
+    gray = image.convertToFormat(QImage.Format_Grayscale8)
+    alpha = gray.convertToFormat(QImage.Format_Alpha8)
+    ramp = bytes(min(255, max(0, (246 - i) * 6)) for i in range(256))
+    alpha.bits()[:] = bytes(gray.constBits()).translate(ramp)
+    image.setAlphaChannel(alpha)
+    return QPixmap.fromImage(image).scaledToWidth(176 if compact else 600, Qt.SmoothTransformation)
+
+
+class Illustration(QWidget):
+    def __init__(self, index):
+        super().__init__()
+        self.index = index
+        self.photo = product_photo(
+            "remote.jpg" if index else "walkingpad.jpg"
+        )
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            p.translate(self.width() / 2, self.height() / 2)
+            scale = min(self.width() / 300, self.height() / 200, 1.5)
+            p.scale(scale, scale)
+            if self.photo.isNull() and not self.index:
+                self.window().windowIcon().paint(p, -60, -60, 120, 120)
+                return
+            if not self.index:
+                p.drawPixmap(-150, -147, 300, 249, self.photo)
+                return
+            p.drawPixmap(-188, -102, 196, 196, self.photo)
+            p.setPen(QPen(QColor("#939393"), 1.4))
+            p.drawPolyline(
+                QPolygonF(
+                    [
+                        QPointF(x, y)
+                        for x, y in [
+                            (-32, -12),
+                            (-16, 3),
+                            (-24, 10),
+                            (-24, -20),
+                            (-16, -13),
+                            (-32, 2),
+                        ]
+                    ]
+                )
+            )
+            p.setPen(QPen(QColor("#696969"), 1))
+            p.setBrush(QColor("#2b2b2b"))
+            p.drawRoundedRect(QRectF(-2, -39, 149, 68), 10, 10)
+            p.setPen(QColor(WHITE))
+            p.drawText(12, -10, "WalkingPad")
+            p.setPen(QColor(GREY))
+            font = p.font()
+            font.setPixelSize(11)
+            p.setFont(font)
+            p.drawText(12, 10, ADDRESS or "Not configured")
+
+
+def valid_presets(speeds):
+    return (
+        isinstance(speeds, list)
+        and len(speeds) == 3
+        and all(type(s) is int and s in SPEEDS for s in speeds)
+    )
+
+
+def load_presets():
+    try:
+        speeds = json.loads((data_dir() / "presets.json").read_text())
+        if valid_presets(speeds):
+            return speeds
+    except (OSError, ValueError):
+        pass
+    return [50, 40, 30]
+
+
+class Presets(QWidget):
+    def __init__(self, choose):
+        super().__init__()
+        self.setStyleSheet(BOARD_STYLE + """
+            QPushButton#preset { height:32px; border-radius:17px; min-width:64px }
+            QPushButton#preset:disabled { background:#272729; color:#888 }
+            QPushButton#preset:checked { background:#eee; color:#161616 }
+        """)
+        self.speeds = load_presets()
+        self.buttons = []
+        self.boxes = []
+        self.stack = QStackedLayout(self)
+        display, editor = QWidget(), QWidget()
+        row, edit = QHBoxLayout(display), QHBoxLayout(editor)
+        for page, layout in ((display, row), (editor, edit)):
+            self.stack.addWidget(page)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
+            layout.setAlignment(Qt.AlignCenter)
+        for i, speed in enumerate(self.speeds):
+            b = button(f"{speed / 10:g} km/h", "preset")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _, i=i: choose(self.speeds[i]))
+            self.buttons.append(b)
+            row.addWidget(b)
+            box = dropdown()
+            box.setMaxVisibleItems(4)
+            box.setAccessibleName(f"Speed preset {i + 1}")
+            for value in SPEEDS:
+                box.addItem(f"{value / 10:g} km/h", value)
+            self.boxes.append(box)
+            edit.addWidget(box)
+        row.addWidget(tool("Edit", self.edit))
+        edit.addWidget(tool("Save", self.save))
+        edit.addWidget(tool("Cancel", self.cancel))
+        self.error = ""
+
+    def edit(self):
+        for box, speed in zip(self.boxes, self.speeds):
+            box.setCurrentIndex(box.findData(speed))
+        self.stack.setCurrentIndex(1)
+
+    def cancel(self):
+        self.error = ""
+        self.stack.setCurrentIndex(0)
+
+    def save(self):
+        speeds = [box.currentData() for box in self.boxes]
+        if not valid_presets(speeds):
+            self.error = "Select all three speeds."
+            return
+        payload = json.dumps(speeds).encode()
+        try:
+            data_dir().mkdir(parents=True, exist_ok=True)
+            file = QSaveFile(str(data_dir() / "presets.json"))
+            if (
+                not file.open(QIODevice.WriteOnly)
+                or file.write(payload) != len(payload)
+                or not file.commit()
+            ):
+                raise OSError(file.errorString())
+        except OSError:
+            self.error = "Speed presets could not be saved."
+            return
+        self.speeds = speeds
+        for b, box in zip(self.buttons, self.boxes):
+            b.setText(box.currentText())
+        self.cancel()
+
+    def refresh(self, pad, data):
+        for b, speed in zip(self.buttons, self.speeds):
+            b.setEnabled(pad.can_set_speed(speed))
+            b.setChecked(data is not None and data.speed == speed)
+
+
+class Window(QWidget):
+    def __init__(self, demo=False):
+        super().__init__()
+        self.pad = Controller(demo)
+        self.setWindowTitle("Hojica  /  WalkingPad" + ("  ·  Demo" if demo else ""))
+        self.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.svg"))))
+        self.cli_demo = demo
+        self.resize(1060, 720)
+        self.setMinimumSize(930, 650)
+        self.setStyleSheet(STYLE)
+        self.last_display = self.hold = None
+        self.closing = False
+        root = QHBoxLayout(self)
+        root.setContentsMargins(16, 16, 48, 16)
+        root.setSpacing(44)
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(178)
+        root.addWidget(sidebar)
+        nav = QVBoxLayout(sidebar)
+        nav.setContentsMargins(11, 14, 11, 14)
+        nav.setSpacing(8)
+        nav.addWidget(label("Hojica", 28))
+        self.tab = 0
+        self.nav = []
+        nav.addSpacing(14)
+        for i, name in enumerate(PAGES):
+            b = button(name, "nav")
+            b.setCheckable(True)
+            b.clicked.connect(lambda checked, i=i: self.navigate(i))
+            nav.addWidget(b)
+            self.nav.append(b)
+        self.nav[0].setChecked(True)
+        nav.addStretch()
+        self.demo_notice = label("Demo · simulated data", 13, "#ff9999")
+        nav.addWidget(self.demo_notice)
+        self.link = button("Connect", "link")
+        self.link.clicked.connect(self.toggle)
+        nav.addWidget(self.link)
+        details = QWidget()
+        prefs = QVBoxLayout(details)
+        prefs.setContentsMargins(4, 0, 4, 0)
+        prefs.addWidget(label("WalkingPad", 14))
+        prefs.addWidget(label(ADDRESS or "Not configured", 12, GREY))
+        prefs.addSpacing(10)
+        self.pin = QCheckBox("Always on top")
+        self.pin.toggled.connect(self.pin_window)
+        prefs.addWidget(self.pin)
+        nav.addWidget(details)
+        details.hide()
+        self.settings = button("Settings", "settings")
+        self.settings.setCheckable(True)
+        self.settings.toggled.connect(details.setVisible)
+        nav.addWidget(self.settings)
+
+        main = QVBoxLayout()
+        main.setContentsMargins(0, 20, 0, 20)
+        main.setSpacing(0)
+        root.addLayout(main, 1)
+        self.heading = label("", 19)
+        self.heading.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header = QHBoxLayout()
+        header.addWidget(self.heading, 1)
+        self.live_info = label("", 15)
+        header.addWidget(self.live_info)
+        self.quick_stop = button("Stop    Esc", "stop")
+        self.quick_stop.pressed.connect(self.halt)
+        header.addWidget(self.quick_stop)
+        main.addLayout(header)
+        self.gap = QWidget()
+        self.gap.setFixedHeight(12)
+        main.addWidget(self.gap)
+        self.warning = label("", 13, RED)
+        self.warning.setFixedHeight(36)
+        self.warning.setWordWrap(True)
+        main.addWidget(self.warning)
+        self.pages = QStackedLayout()
+        main.addLayout(self.pages, 1)
+        self.guide = QWidget()
+        self.pages.addWidget(self.guide)
+        intro = QVBoxLayout(self.guide)
+        intro.setContentsMargins(0, 0, 0, 0)
+        panel = QFrame()
+        panel.setObjectName("panel")
+        steps = QHBoxLayout(panel)
+        steps.setContentsMargins(30, 26, 30, 18)
+        steps.setSpacing(38)
+        instructions = (
+            (
+                "1.  Click Try demo to simulate a walk without connecting a device.",
+                "2.  Hold Start for one second. Use Stop or press Esc to end the walk.",
+            )
+            if demo
+            else (
+                "1.  Unfold your WalkingPad and turn it on. Keep the remote nearby.",
+                "2.  Click Connect in the sidebar. Hojica finds your WalkingPad over Bluetooth.",
+            )
+        )
+        for index, text in enumerate(instructions):
+            column = QVBoxLayout()
+            instruction = label(text, 13)
+            instruction.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            instruction.setWordWrap(True)
+            column.addWidget(instruction)
+            column.addWidget(Illustration(index), 1)
+            steps.addLayout(column, 1)
+        intro.addWidget(panel, 5)
+        self.try_demo = button("Try without a WalkingPad", "pad")
+        self.try_demo.clicked.connect(self.enter_demo)
+        self.try_demo.setVisible(not demo)
+        intro.addWidget(self.try_demo, 0, Qt.AlignHCenter)
+        intro.addStretch(1)
+
+        live = QFrame()
+        live.setObjectName("panel")
+        self.pages.addWidget(live)
+        dashboard = QVBoxLayout(live)
+        dashboard.setContentsMargins(34, 20, 34, 24)
+        dashboard.setSpacing(7)
+        self.status = label("", 16)
+        dashboard.addWidget(self.status)
+        photo = QLabel()
+        photo.setAlignment(Qt.AlignCenter)
+        pad_image = product_photo("walkingpad.jpg", compact=True)
+        photo.setPixmap(self.windowIcon().pixmap(72) if pad_image.isNull() else pad_image)
+        dashboard.addWidget(photo)
+        dashboard.addStretch()
+        speed = QHBoxLayout()
+        speed.addStretch()
+        self.minus = button("−0.5", "adjust")
+        self.plus = button("+0.5", "adjust")
+        self.minus.clicked.connect(lambda: self.pad.adjust(-5))
+        self.plus.clicked.connect(lambda: self.pad.adjust(5))
+        self.speed = label("", 84)
+        self.speed.setFixedWidth(242)
+        speed.addWidget(self.minus)
+        speed.addWidget(self.speed)
+        speed.addWidget(self.plus)
+        speed.addStretch()
+        dashboard.addLayout(speed)
+        dashboard.addWidget(label("km/h", 16, GREY))
+        self.presets = Presets(self.choose_speed)
+        self.presets.stack.currentChanged.connect(self.refresh)
+        dashboard.addWidget(self.presets)
+        dashboard.addStretch()
+        layout = layouts()
+        self.home = Board(layout, True)
+        dashboard.addWidget(self.home)
+        self.stats = Board(layout)
+        self.pages.addWidget(self.stats)
+        self.history = History(demo)
+        self.stats.attach(self.history)
+        together = QFrame()
+        together.setObjectName("panel")
+        group = QVBoxLayout(together)
+        group.addStretch()
+        group.addWidget(label("WORK IN PROGRESS", 12, "#ff9999"))
+        group.addSpacing(12)
+        group.addWidget(label("Walk with friends", 32))
+        group.addWidget(
+            label(
+                "A future API will let you compare walks, steps and streaks.", 15, GREY
+            )
+        )
+        group.addWidget(
+            label("Your walks stay on this device. Nothing is shared.", 14, GREY)
+        )
+        group.addSpacing(14)
+        group.addWidget(Illustration(0), 2)
+        group.addStretch()
+        self.pages.addWidget(together)
+        dashboard.addStretch()
+        actions = QHBoxLayout()
+        actions.setSpacing(16)
+        self.start = button("Hold 1s to start", "start")
+        self.start.pressed.connect(self.begin)
+        self.start.released.connect(self.cancel)
+        self.pause = button("Pause", "pause")
+        self.pause.clicked.connect(self.pad_pause)
+        self.stop = button("Stop    Esc", "stop")
+        actions.addWidget(self.start)
+        actions.addWidget(self.pause)
+        actions.addWidget(self.stop)
+        dashboard.addLayout(actions)
+        self.stop.pressed.connect(self.halt)
+        self.escape = QShortcut("Esc", self)
+        self.escape.activated.connect(self.halt)
+        QApplication.instance().installEventFilter(self)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(40)
+        self.refresh()
+
+    def eventFilter(self, obj, event):
+        if (
+            event.type() in (QEvent.KeyPress, QEvent.MouseButtonPress)
+            and self.isVisible()
+        ):
+            popup = QApplication.activePopupWidget()
+            if popup:
+                stop = self.quick_stop if self.tab else self.stop
+                if event.type() == QEvent.KeyPress:
+                    halt = event.key() == Qt.Key_Escape
+                else:
+                    point = stop.mapFromGlobal(event.globalPosition().toPoint())
+                    halt = stop.isVisible() and stop.rect().contains(point)
+                if halt:
+                    popup.hide()
+                    self.halt()
+                    return True
+        return super().eventFilter(obj, event)
+
+    def navigate(self, i):
+        self.cancel()
+        self.tab = i
+        for j, b in enumerate(self.nav):
+            b.setChecked(i == j)
+        if i in (1, 2):
+            self.stats.page = i
+            self.stats.build()
+            self.stats.scroll.verticalScrollBar().setValue(0)
+        self.last_display = None
+        self.refresh()
+
+    def pin_window(self, enabled):
+        self.cancel()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
+        self.show()
+
+    def enter_demo(self):
+        if not self.cli_demo:
+            self.pad = Controller(True)
+        self.toggle()
+
+    def toggle(self):
+        self.cancel()
+        if self.pad.phase == Phase.OFFLINE:
+            self.pad.connect()
+        else:
+            self.pad.disconnect()
+        self.refresh()
+
+    def begin(self):
+        if self.pad.can_start:
+            self.hold = monotonic(), self.pad.phase
+
+    def cancel(self):
+        self.hold = None
+
+    def pad_pause(self):
+        self.pad.pause()
+        self.refresh()
+
+    def choose_speed(self, speed):
+        self.pad.set_speed(speed)
+        self.refresh()
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
+            self.cancel()
+        super().changeEvent(event)
+
+    def halt(self):
+        self.cancel()
+        self.pad.stop()
+        self.refresh()
+
+    def closeEvent(self, event):
+        self.cancel()
+        if self.pad.busy:
+            event.ignore()
+            self.halt()
+        elif self.pad.task and not self.pad.task.done():
+            event.ignore()
+            self.closing = True
+            self.pad.disconnect()
+        else:
+            self.timer.stop()
+            QApplication.instance().removeEventFilter(self)
+            self.history.close()
+            event.accept()
+
+    def refresh(self):
+        c = self.pad
+        if self.closing and c.task.done():
+            self.close()
+            return
+        if self.hold is not None:
+            began, phase = self.hold
+            elapsed = monotonic() - began
+            if not self.start.isDown() or not c.can_start or c.phase != phase:
+                self.cancel()
+            elif elapsed >= 1:
+                self.cancel()
+                c.start()
+            else:
+                verb = "Resuming" if phase == Phase.PAUSED else "Starting"
+                self.start.setText(f"{verb} in {1 - elapsed:.1f} s")
+        offline = c.phase == Phase.OFFLINE
+        finishing = offline and c.task and not c.task.done()
+        if offline and not finishing and c.sim and not self.cli_demo:
+            self.pad = c = Controller()
+        self.try_demo.setEnabled(offline and not finishing)
+        self.link.setEnabled(not c.busy and not finishing)
+        self.link.setText(
+            "Disconnecting"
+            if finishing
+            else " Try demo"
+            if offline and c.sim
+            else " Connect"
+            if offline
+            else " Cancel"
+            if c.phase == Phase.CONNECTING
+            else " Simulating"
+            if c.busy and c.sim
+            else " Connected"
+            if c.busy
+            else " Exit demo"
+            if c.sim
+            else " Disconnect"
+        )
+        if self.hold is None:
+            self.start.setText(
+                "Hold 1s to resume" if c.saved_speed else "Hold 1s to start"
+            )
+        self.start.setVisible(c.phase != Phase.RUNNING)
+        self.start.setEnabled(c.can_start)
+        self.pause.setVisible(c.phase == Phase.RUNNING)
+        self.pause.setEnabled(c.can_pause)
+        self.minus.setEnabled(c.can_adjust(-5))
+        self.plus.setEnabled(c.can_adjust(5))
+        self.stop.setEnabled(c.can_stop)
+        if self.history.demo != bool(c.sim):
+            self.history.close()
+            self.history = History(bool(c.sim))
+            self.stats.attach(self.history)
+        t = c.data if c.fresh and not offline else None
+        self.presets.refresh(c, t)
+        self.history.observe(c.last_frame, t, c.phase)
+        warning = c.warning or self.history.error or self.presets.error
+        display = (bool(c.sim), c.phase, c.data, c.fresh, warning)
+        if display == self.last_display:
+            return
+        self.last_display = display
+        guide = offline or c.phase == Phase.CONNECTING
+        self.pages.setCurrentIndex(
+            (0 if guide else 1) if self.tab == 0 else 3 if self.tab == 3 else 2
+        )
+        self.demo_notice.setVisible(bool(c.sim))
+        self.quick_stop.setVisible(bool(self.tab) and not guide)
+        self.quick_stop.setEnabled(self.stop.isEnabled())
+        self.live_info.setVisible(bool(self.tab) and not guide)
+        self.heading.setText(
+            "Starting demo…"
+            if c.sim and c.phase == Phase.CONNECTING
+            else "Searching for your WalkingPad…"
+            if c.phase == Phase.CONNECTING
+            else "Try Hojica in demo mode"
+            if offline and c.sim
+            else "Follow the guide below to connect your WalkingPad"
+            if offline
+            else "WalkingPad   /   Demo mode"
+            if c.sim
+            else "WalkingPad"
+        )
+        t = c.data if c.fresh else None
+        phase = c.phase
+        status = {
+            Phase.OFFLINE: "Disconnected",
+            Phase.CONNECTING: "Searching…",
+            Phase.SYNCING: "Reading status…",
+            Phase.IDLE: "Ready",
+            Phase.STARTING: "Starting",
+            Phase.RUNNING: "Walking",
+            Phase.PAUSING: "Pausing…",
+            Phase.PAUSED: "Paused",
+            Phase.RESUMING: "Resuming",
+            Phase.RESTORING: "Restoring speed",
+            Phase.STOPPING: "Stopping…",
+            Phase.UNKNOWN: "Check remote",
+            Phase.STALE: "Signal lost",
+        }[phase]
+        if phase == Phase.IDLE and t and t.mode != 1:
+            status = "Select manual mode"
+        if c.saved_speed:
+            status += f"  ·  {c.saved_speed / 10:.1f} km/h saved"
+        if phase in (Phase.STARTING, Phase.RESUMING) and t and t.state in (7, 8, 9):
+            status += f"  ·  {t.state - 6}"
+        self.status.setText(status)
+        self.status.setStyleSheet(
+            "font-size:16px;color:"
+            + (RED if phase in (Phase.STALE, Phase.UNKNOWN, Phase.STOPPING) else WHITE)
+        )
+        self.speed.setText(f"{t.speed / 10:.1f}" if t else "–.–")
+        self.live_info.setText(
+            status
+            if phase == Phase.PAUSED
+            else f"{status}    {self.speed.text()} km/h    "
+        )
+        if self.tab:
+            self.heading.setText(PAGES[self.tab])
+        self.home.home_data(t, self.history.summary)
+        if phase == Phase.STALE or (
+            phase in (Phase.PAUSING, Phase.STOPPING) and not c.fresh
+        ):
+            warning = "No live data. Use the physical remote to stop."
+        self.gap.setVisible(bool(self.tab) and not warning)
+        self.warning.setText(warning)
+        self.warning.setVisible(bool(warning) or not self.tab)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setApplicationName("Hojica")
+    app.setDesktopFileName("local.stride.WalkingPad")
+    loop = QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    window = Window("--demo" in sys.argv)
+    window.show()
+    with loop:
+        loop.run_forever()

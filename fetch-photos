@@ -1,0 +1,13 @@
+#!/bin/sh
+# Optional images from https://www.toorx.it/en/products/tapis-roulant-ultra-compact/walkingpad/
+set -eu
+cd "$(dirname "$0")/assets"
+trap 'rm -f "$tmp"' EXIT
+fetch_photo() {
+    tmp=$(mktemp .photo.XXXXXX)
+    curl -fsSL "https://www.toorx.it/sites/toorx_it_it/cache/file/$2.jpg" -o "$tmp"
+    printf '%s  %s\n' "$3" "$tmp" | sha256sum --check --status
+    mv "$tmp" "$1.jpg"
+}
+fetch_photo walkingpad 0D8BD895-0B73-4601-916A4B4BFBA37999 f9f1b964e19868e504dcbb044e85b0478f2d4786a090ea9ddc0c3c0375caeff1
+fetch_photo remote 7FFB9837-AD57-4D1C-99126BE7505C501F 3503c897a64a28914621dd2ecc731068ffa7134e4948c39d9605dfabf646f563
