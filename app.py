@@ -53,7 +53,7 @@ RED = "#ff6666"
 
 STYLE = """
 Window { background:#111 }
-QWidget { color:#eee; font: 14px 'Adwaita Sans' }
+QWidget { color:#eee; font-size:14px }
 QFrame#sidebar { background:#202020; border-radius:10px }
 QCheckBox { spacing:7px }
 QCheckBox::indicator { width:16px; height:16px; border:1px solid #858589; border-radius:5px; background:#303032 }
@@ -237,6 +237,7 @@ class Presets(QWidget):
             self.buttons.append(b)
             row.addWidget(b)
             box = dropdown()
+            box.setFixedWidth(110)
             box.setMaxVisibleItems(4)
             box.setAccessibleName(f"Speed preset {i + 1}")
             for value in SPEEDS:
@@ -428,8 +429,8 @@ class Window(QWidget):
         live.setObjectName("panel")
         self.pages.addWidget(live)
         dashboard = QVBoxLayout(live)
-        dashboard.setContentsMargins(34, 20, 34, 24)
-        dashboard.setSpacing(7)
+        dashboard.setContentsMargins(24, 16, 24, 18)
+        dashboard.setSpacing(5)
         self.status = label("", 16)
         dashboard.addWidget(self.status)
         photo = QLabel()
@@ -470,14 +471,13 @@ class Window(QWidget):
         group.addWidget(label("WORK IN PROGRESS", 12, "#ff9999"))
         group.addSpacing(12)
         group.addWidget(label("Walk with friends", 32))
-        group.addWidget(
-            label(
-                "A future API will let you compare walks, steps and streaks.", 15, GREY
-            )
-        )
-        group.addWidget(
-            label("Your walks stay on this device. Nothing is shared.", 14, GREY)
-        )
+        for text in (
+            "A future API will let you compare walks, steps and streaks.",
+            "Your walks stay on this device. Nothing is shared.",
+        ):
+            detail = label(text, 15, GREY)
+            detail.setWordWrap(True)
+            group.addWidget(detail)
         group.addSpacing(14)
         group.addWidget(Illustration(0), 2)
         group.addStretch()

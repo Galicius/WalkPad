@@ -153,8 +153,9 @@ class PresetUI(unittest.TestCase):
             self.click(w, "Edit")
             self.app.processEvents()
             self.assertTrue(w.home.choice.isVisible())
-            self.assertLessEqual(w.minimumSizeHint().width(), 930)
-            self.assertLessEqual(w.minimumSizeHint().height(), 650)
+            sizes = [w.pages.widget(i).minimumSizeHint() for i in range(w.pages.count())]
+            self.assertLessEqual(w.minimumSizeHint().width(), 930, sizes)
+            self.assertLessEqual(w.minimumSizeHint().height(), 650, sizes)
             box = w.presets.boxes[-1]
             box.showPopup()
             self.app.processEvents()
