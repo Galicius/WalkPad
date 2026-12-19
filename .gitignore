@@ -9,6 +9,7 @@ __pycache__/
 *.log
 layout.json
 presets.json
+device.json
 /assets/*.jpg
 /*.png
 /.pre-*/

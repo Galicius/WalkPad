@@ -1,10 +1,20 @@
 import asyncio
 import json
+import logging
 import sys
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QIODevice, QPointF, QRectF, QSaveFile, Qt, QTimer
+from PySide6.QtCore import (
+    QEvent,
+    QFileDevice,
+    QIODevice,
+    QPointF,
+    QRectF,
+    QSaveFile,
+    Qt,
+    QTimer,
+)
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -29,11 +39,13 @@ from PySide6.QtWidgets import (
 )
 from qasync import QEventLoop
 
+import pad
 from dashboard import PAGES, Board, dropdown, layouts, tool
 from dashboard import STYLE as BOARD_STYLE
 from history import History, data_dir
-from pad import ADDRESS, SPEEDS, Controller, Phase
+from pad import SPEEDS, Controller, Phase
 
+logger = logging.getLogger(__name__)
 WHITE = "#f4f4f4"
 GREY = "#ababab"
 RED = "#ff6666"
@@ -55,12 +67,12 @@ QPushButton#link { background:#505050; border-radius:8px }
 QPushButton#settings { background:transparent; color:#bbb; text-align:left }
 QPushButton#pad { background:#232323; border-radius:19px; height:36px; padding:0 24px }
 QPushButton#adjust { font-size:18px; border-radius:24px; min-width:62px }
-QPushButton#start, QPushButton#pause { background:#eee; color:#161616; font-size:16px }
+QPushButton#start, QPushButton#pause, QPushButton#setup { background:#eee; color:#161616; font-size:16px }
 QPushButton#stop { background:#f56262; color:#210707; font-size:16px }
 QPushButton#settings:checked, QPushButton#settings:hover, QPushButton#pad:hover, QPushButton:hover {background:#414141}
 QPushButton#link:disabled { background:#333;color:#ddd }
 QPushButton#link:hover { background:#606060 }
-QPushButton#start:hover, QPushButton#pause:hover { background:white }
+QPushButton#start:hover, QPushButton#pause:hover, QPushButton#setup:hover { background:white }
 QPushButton#stop:hover { background:#ff8080 }
 QPushButton:focus, QPushButton:pressed { border-color:#aaa }
 QPushButton#start:disabled, QPushButton#pause:disabled, QPushButton:disabled { background:#242424;color:#808080 }
@@ -164,7 +176,17 @@ class Illustration(QWidget):
             font = p.font()
             font.setPixelSize(11)
             p.setFont(font)
-            p.drawText(12, 10, ADDRESS or "Not configured")
+            p.drawText(12, 10, self.window().address or "Bluetooth")
+
+
+def saved_address():
+    try:
+        device = json.loads((data_dir() / "device.json").read_text())
+        if isinstance(device, dict) and isinstance(device.get("address"), str):
+            return pad.normalize_address(device["address"])
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def valid_presets(speeds):
@@ -264,6 +286,9 @@ class Window(QWidget):
     def __init__(self, demo=False):
         super().__init__()
         self.pad = Controller(demo)
+        self.address = "" if demo else pad.ADDRESS or saved_address()
+        self.scan_task = None
+        self.setup_error = ""
         self.setWindowTitle("Hojica  /  WalkingPad" + ("  ·  Demo" if demo else ""))
         self.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.svg"))))
         self.cli_demo = demo
@@ -303,7 +328,11 @@ class Window(QWidget):
         prefs = QVBoxLayout(details)
         prefs.setContentsMargins(4, 0, 4, 0)
         prefs.addWidget(label("WalkingPad", 14))
-        prefs.addWidget(label(ADDRESS or "Not configured", 12, GREY))
+        self.device_label = label("", 12, GREY)
+        prefs.addWidget(self.device_label)
+        self.change_pad = tool("Change WalkingPad", self.scan)
+        self.change_pad.setStyleSheet(BOARD_STYLE)
+        prefs.addWidget(self.change_pad)
         prefs.addSpacing(10)
         self.pin = QCheckBox("Always on top")
         self.pin.toggled.connect(self.pin_window)
@@ -355,7 +384,7 @@ class Window(QWidget):
             if demo
             else (
                 "1.  Unfold your WalkingPad and turn it on. Keep the remote nearby.",
-                "2.  Click Connect in the sidebar. Hojica finds your WalkingPad over Bluetooth.",
+                "",
             )
         )
         for index, text in enumerate(instructions):
@@ -364,9 +393,27 @@ class Window(QWidget):
             instruction.setAlignment(Qt.AlignLeft | Qt.AlignTop)
             instruction.setWordWrap(True)
             column.addWidget(instruction)
+            if index == 1:
+                self.connection_step = instruction
             column.addWidget(Illustration(index), 1)
             steps.addLayout(column, 1)
         intro.addWidget(panel, 5)
+        setup = QHBoxLayout()
+        setup.setAlignment(Qt.AlignCenter)
+        setup.setSpacing(10)
+        self.devices = dropdown()
+        self.devices.setStyleSheet(BOARD_STYLE + "QComboBox { height:46px }")
+        self.devices.setAccessibleName("Nearby WalkingPads")
+        self.devices.setFixedWidth(300)
+        self.setup_action = button("", "setup")
+        self.setup_action.clicked.connect(self.toggle)
+        self.rescan = button("Scan again", "")
+        self.rescan.clicked.connect(self.scan)
+        self.cancel_setup = button("Cancel", "")
+        self.cancel_setup.clicked.connect(self.reset_setup)
+        for control in (self.devices, self.setup_action, self.rescan, self.cancel_setup):
+            setup.addWidget(control)
+        intro.addLayout(setup)
         self.try_demo = button("Try without a WalkingPad", "pad")
         self.try_demo.clicked.connect(self.enter_demo)
         self.try_demo.setVisible(not demo)
@@ -490,16 +537,78 @@ class Window(QWidget):
         self.show()
 
     def enter_demo(self):
-        if not self.cli_demo:
-            self.pad = Controller(True)
+        if self.cli_demo or self.scan_task or self.pad.active or self.closing:
+            return
+        self.reset_setup()
+        self.pad = Controller(True)
         self.toggle()
+
+    def reset_setup(self):
+        self.devices.clear()
+        self.setup_error = self.pad.warning = ""
+        self.refresh()
+
+    def scan(self):
+        if self.cli_demo or pad.ADDRESS or self.scan_task or self.pad.active or self.closing:
+            return
+        self.scan_task = asyncio.create_task(pad.discover())
+        self.scan_task.add_done_callback(self.scanned)
+        self.reset_setup()
+        self.navigate(0)
+
+    def scanned(self, task):
+        self.scan_task = None
+        if not task.cancelled() and not task.cancelling():
+            try:
+                candidates = task.result()
+            except Exception:
+                logger.exception("WalkingPad scan failed")
+                self.setup_error = "Scan failed. Turn on Bluetooth and check Bluetooth permissions."
+            else:
+                metrics = self.devices.fontMetrics()
+                for device in candidates:
+                    suffix = f"   ·   {device.address}"
+                    width = self.devices.width() - 48 - metrics.horizontalAdvance(suffix)
+                    name = metrics.elidedText(device.name, Qt.ElideRight, width)
+                    self.devices.addItem(name + suffix, device.address)
+                if not candidates:
+                    self.setup_error = "No WalkingPads found. Turn yours on, move closer and close other pad apps."
+        self.refresh()
+
+    def remember(self, address):
+        self.devices.clear()
+        if self.pad.sim or pad.ADDRESS:
+            return
+        payload = json.dumps({"address": address}).encode()
+        try:
+            data_dir().mkdir(parents=True, exist_ok=True)
+            file = QSaveFile(str(data_dir() / "device.json"))
+            if (
+                not file.open(QIODevice.WriteOnly)
+                or not file.setPermissions(QFileDevice.ReadOwner | QFileDevice.WriteOwner)
+                or file.write(payload) != len(payload)
+                or not file.commit()
+            ):
+                raise OSError(file.errorString())
+        except OSError:
+            self.setup_error = "Could not save this WalkingPad. Check your data folder permissions."
+            return
+        self.address = address
 
     def toggle(self):
         self.cancel()
-        if self.pad.phase == Phase.OFFLINE:
-            self.pad.connect()
-        else:
+        if self.closing:
+            return
+        if self.scan_task:
+            self.scan_task.cancel()
+        elif self.pad.phase != Phase.OFFLINE:
             self.pad.disconnect()
+        elif self.devices.count():
+            self.pad.connect(self.devices.currentData(), on_verified=self.remember)
+        elif self.pad.sim or (self.address and not self.setup_error):
+            self.pad.connect(self.address)
+        else:
+            self.scan()
         self.refresh()
 
     def begin(self):
@@ -529,10 +638,14 @@ class Window(QWidget):
 
     def closeEvent(self, event):
         self.cancel()
-        if self.pad.busy:
+        if self.scan_task:
+            event.ignore()
+            self.closing = True
+            self.scan_task.cancel()
+        elif self.pad.busy:
             event.ignore()
             self.halt()
-        elif self.pad.task and not self.pad.task.done():
+        elif self.pad.active:
             event.ignore()
             self.closing = True
             self.pad.disconnect()
@@ -544,7 +657,7 @@ class Window(QWidget):
 
     def refresh(self):
         c = self.pad
-        if self.closing and c.task.done():
+        if self.closing and not self.scan_task and not c.active:
             self.close()
             return
         if self.hold is not None:
@@ -559,20 +672,26 @@ class Window(QWidget):
                 verb = "Resuming" if phase == Phase.PAUSED else "Starting"
                 self.start.setText(f"{verb} in {1 - elapsed:.1f} s")
         offline = c.phase == Phase.OFFLINE
-        finishing = offline and c.task and not c.task.done()
+        finishing = offline and c.active
         if offline and not finishing and c.sim and not self.cli_demo:
             self.pad = c = Controller()
-        self.try_demo.setEnabled(offline and not finishing)
-        self.link.setEnabled(not c.busy and not finishing)
+        scanning = self.scan_task is not None
+        choosing = self.devices.count() > 0
+        finding = not choosing and (not self.address or bool(self.setup_error))
+        connecting = c.phase in (Phase.CONNECTING, Phase.SYNCING)
+        self.try_demo.setEnabled(offline and not finishing and not scanning)
+        self.link.setEnabled(not c.busy and not finishing and not self.closing)
         self.link.setText(
             "Disconnecting"
             if finishing
             else " Try demo"
             if offline and c.sim
+            else " Cancel"
+            if scanning or connecting
+            else " Find pad"
+            if offline and finding
             else " Connect"
             if offline
-            else " Cancel"
-            if c.phase == Phase.CONNECTING
             else " Simulating"
             if c.busy and c.sim
             else " Connected"
@@ -599,12 +718,37 @@ class Window(QWidget):
         t = c.data if c.fresh and not offline else None
         self.presets.refresh(c, t)
         self.history.observe(c.last_frame, t, c.phase)
-        warning = c.warning or self.history.error or self.presets.error
-        display = (bool(c.sim), c.phase, c.data, c.fresh, warning)
+        warning = c.warning or self.setup_error or self.history.error or self.presets.error
+        display = (bool(c.sim), c.phase, c.data, c.fresh, warning, scanning, choosing, finishing, self.address)
         if display == self.last_display:
             return
         self.last_display = display
-        guide = offline or c.phase == Phase.CONNECTING
+        guide = offline or connecting
+        self.device_label.setText(self.address or "Not configured")
+        self.change_pad.setVisible(bool(self.address) and not pad.ADDRESS and not c.sim)
+        self.change_pad.setEnabled(offline and not (finishing or scanning or choosing))
+        ready = offline and not finishing
+        self.devices.setVisible(ready and choosing)
+        self.rescan.setVisible(ready and (choosing or bool(self.address and not pad.ADDRESS and c.warning)))
+        self.cancel_setup.setVisible(
+            ready and (choosing or bool(self.address and self.setup_error))
+        )
+        self.setup_action.setVisible(guide and not (c.sim or finishing))
+        if not c.sim and guide:
+            if connecting:
+                action, hint = "Cancel", "Keep the pad nearby while Hojica checks the connection."
+            elif scanning:
+                action, hint = "Cancel", "Looking for nearby WalkingPads over Bluetooth…"
+            elif self.setup_error:
+                action, hint = "Scan again", "Check Bluetooth and scan again when ready."
+            elif choosing:
+                action, hint = "Connect", "Choose your WalkingPad below and click Connect."
+            elif finding:
+                action, hint = "Find WalkingPad", "Turn on Bluetooth and click Find WalkingPad below."
+            else:
+                action, hint = "Connect", "Click Connect to use your WalkingPad."
+            self.connection_step.setText(f"2.  {hint}")
+            self.setup_action.setText(action)
         self.pages.setCurrentIndex(
             (0 if guide else 1) if self.tab == 0 else 3 if self.tab == 3 else 2
         )
@@ -614,9 +758,11 @@ class Window(QWidget):
         self.live_info.setVisible(bool(self.tab) and not guide)
         self.heading.setText(
             "Starting demo…"
-            if c.sim and c.phase == Phase.CONNECTING
-            else "Searching for your WalkingPad…"
-            if c.phase == Phase.CONNECTING
+            if c.sim and connecting
+            else "Connecting to your WalkingPad…"
+            if connecting
+            else "Searching for nearby WalkingPads…"
+            if scanning
             else "Try Hojica in demo mode"
             if offline and c.sim
             else "Follow the guide below to connect your WalkingPad"

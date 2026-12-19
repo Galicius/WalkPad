@@ -3,6 +3,7 @@ import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import asyncio
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
@@ -82,6 +83,9 @@ class TestPad(unittest.TestCase):
         asyncio.run(silence())
 
     def test_window(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_DATA_HOME=folder))
+        self.enterContext(patch("pad.ADDRESS", ""))
         app = QApplication.instance() or QApplication([])
         app.setQuitOnLastWindowClosed(False)
         with QEventLoop(app) as loop:
@@ -144,7 +148,7 @@ class TestPad(unittest.TestCase):
             await until(lambda: c.phase == Phase.OFFLINE)
             self.assertIsNone(c.data)
             await until(w.try_demo.isVisible)
-            self.assertEqual(w.link.text().strip(), "Connect")
+            self.assertEqual(w.link.text().strip(), "Find pad")
             self.assertIsNone(w.pad.sim)
         finally:
             if c.task and not c.task.done():

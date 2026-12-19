@@ -18,6 +18,42 @@ SPEEDS = range(5, 61, 5)
 DEFAULT_SPEED = 10
 
 
+def normalize_address(value: str) -> str:
+    address = value.strip().upper()
+    return address if re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", address) else ""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    name: str
+    address: str
+
+
+async def discover() -> list[Candidate]:
+    devices = await BleakScanner.discover(return_adv=True, bluez={"adapter": ADAPTER})
+    candidates = {}
+    for device, adv in devices.values():
+        address = normalize_address(device.address)
+        if not address:
+            continue
+        names = [
+            name.strip()
+            for name in (adv.local_name, device.name)
+            if name and name.strip()
+        ]
+        name = next(
+            (n for n in names if re.search(r"\bwalking\s*pad", n, re.IGNORECASE)), None
+        )
+        if not name and not any(
+            u.lower() in ("fee7", SERVICE) for u in adv.service_uuids
+        ):
+            continue
+        candidates[address] = Candidate(
+            name or next(iter(names), "WalkingPad"), address
+        )
+    return sorted(candidates.values(), key=lambda c: (c.name.casefold(), c.address))
+
+
 class Phase(Enum):
     OFFLINE = auto()
     CONNECTING = auto()
@@ -121,12 +157,16 @@ class Controller:
         self.saved_speed = None
 
     @property
+    def active(self):
+        return self.task is not None and not self.task.done()
+
+    @property
     def busy(self):
         return self.can_stop and self.phase not in (Phase.IDLE, Phase.PAUSED)
 
     @property
     def can_stop(self):
-        return self.phase not in (Phase.OFFLINE, Phase.CONNECTING)
+        return self.phase not in (Phase.OFFLINE, Phase.CONNECTING, Phase.SYNCING)
 
     @property
     def can_start(self):
@@ -260,6 +300,8 @@ class Controller:
         data = Telemetry.parse(raw)
         if data is None or self.lost:
             return
+        if self.phase == Phase.SYNCING and data.phase == Phase.UNKNOWN:
+            return
         now = monotonic()
         self._expire(now)
         previous = self.data
@@ -320,16 +362,19 @@ class Controller:
         self.phase = data.phase
         self.sent_at = None
 
-    def connect(self):
-        if self.task and not self.task.done():
+    def connect(self, address="", *, on_verified=None):
+        if self.active:
             return
-        if not self.sim and not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", ADDRESS):
-            self.warning = "Set WALKPAD_ADDRESS to your pad’s Bluetooth address and relaunch."
+        address = normalize_address(ADDRESS or address)
+        if not self.sim and not address:
+            self.warning = (
+                "Set WALKPAD_ADDRESS to your pad’s Bluetooth address and relaunch."
+            )
             return
         self.warning = ""
         self.phase = Phase.CONNECTING
         self.lost = False
-        self.task = asyncio.create_task(self._session())
+        self.task = asyncio.create_task(self._session(address, on_verified))
         self.task.add_done_callback(self._finished)
 
     def _finished(self, task):
@@ -342,14 +387,16 @@ class Controller:
             self.lost = True
             self.task.cancel()
 
-    async def _session(self):
+    async def _session(self, address, on_verified):
         client = None
         try:
             if self.sim:
                 await self._drive(None)
                 return
             device = await BleakScanner.find_device_by_filter(
-                lambda d, ad: d.address.upper() == ADDRESS, timeout=9, bluez={"adapter": ADAPTER}
+                lambda d, ad: d.address.upper() == address,
+                timeout=9,
+                bluez={"adapter": ADAPTER},
             )
             if device is None:
                 self.warning = "WalkingPad not found. Check power and Bluetooth."
@@ -366,11 +413,19 @@ class Controller:
             await client.connect()
             service = client.services.get_service(SERVICE)
             if not service or not all(service.get_characteristic(c) for c in (RX, TX)):
-                raise RuntimeError("Missing WalkingPad service")
+                self.warning = "Connection failed. This device lacks the WalkingPad controls. Choose another pad."
+                return
 
             def notify(_, raw):
-                if self.task is session and self.phase not in (Phase.OFFLINE, Phase.CONNECTING):
+                nonlocal on_verified
+                if self.task is session and self.phase not in (
+                    Phase.OFFLINE,
+                    Phase.CONNECTING,
+                ):
                     self.receive(raw)
+                    if on_verified and self.data is not None and not self.lost:
+                        on_verified(address)
+                        on_verified = None
 
             await client.start_notify(RX, notify)
             await self._drive(client)
@@ -397,8 +452,12 @@ class Controller:
         next_poll = next_write = 0
         while not self.lost:
             now = monotonic()
-            self._expire(now)
+            if self.phase != Phase.SYNCING or self.sim:
+                self._expire(now)
             if now - self.last_frame > 9 and not self.pending:
+                if self.phase == Phase.SYNCING:
+                    self.warning = "No WalkingPad status received. Check the pad or scan again."
+                    return
                 break
             if now >= next_write and (self.pending or now >= next_poll):
                 command = self.pending or POLL
