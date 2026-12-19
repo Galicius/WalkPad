@@ -215,6 +215,7 @@ class Presets(QWidget):
     def __init__(self, choose):
         super().__init__()
         self.setStyleSheet(BOARD_STYLE + """
+            QComboBox { padding-right:10px }
             QPushButton#preset { height:32px; border-radius:17px; min-width:64px }
             QPushButton#preset:disabled { background:#272729; color:#888 }
             QPushButton#preset:checked { background:#eee; color:#161616 }
@@ -237,7 +238,7 @@ class Presets(QWidget):
             self.buttons.append(b)
             row.addWidget(b)
             box = dropdown()
-            box.setFixedWidth(110)
+            box.setFixedWidth(124)
             box.setMaxVisibleItems(4)
             box.setAccessibleName(f"Speed preset {i + 1}")
             for value in SPEEDS:
