@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Hojica
+GenericName=WalkingPad Controller
+Comment=Control the Toorx WalkingPad and track walks locally
+Exec=hojica
+Icon=hojica
+Terminal=false
+Categories=Utility;
+Keywords=WalkingPad;Toorx;Treadmill;Bluetooth;Walking;
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Open simulator
+Exec=hojica --demo
