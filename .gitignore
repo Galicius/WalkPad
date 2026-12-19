@@ -13,3 +13,6 @@ device.json
 /assets/*.jpg
 /*.png
 /.pre-*/
+
+/build/
+/dist/

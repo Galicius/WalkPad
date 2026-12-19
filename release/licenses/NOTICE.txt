@@ -1,0 +1,17 @@
+Hojica is distributed under the MIT license. Third-party components retain
+their own licenses. Product images and trademarks belong to their owners.
+
+Hojica uses unmodified, dynamically linked Qt, PySide6 and Shiboken6
+6.12.1 under the GNU Lesser General Public License version 3. See the
+included LGPL and GPL texts. You may replace the shared libraries with
+compatible versions and reverse engineer the application to debug changes
+to those libraries. On macOS, sign the modified local bundle again.
+
+Download the corresponding Qt and Qt for Python source archives from
+https://github.com/Galicius/WalkPad/releases/tag/v0.1.0
+The Hojica source and the build scripts are available at
+https://github.com/Galicius/WalkPad/tree/v0.1.0
+
+To rebuild with different Qt libraries, install compatible versions of
+PySide6-Essentials and Shiboken6 in your build environment, then follow
+the packaging steps in .github/workflows/build.yml.

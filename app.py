@@ -76,7 +76,7 @@ QPushButton#start:hover, QPushButton#pause:hover, QPushButton#setup:hover { back
 QPushButton#stop:hover { background:#ff8080 }
 QPushButton:focus, QPushButton:pressed { border-color:#aaa }
 QPushButton#start:disabled, QPushButton#pause:disabled, QPushButton:disabled { background:#242424;color:#808080 }
-""".replace("CHECK_ICON", str(Path(__file__).with_name("assets") / "check.svg"))
+""".replace("CHECK_ICON", (Path(__file__).with_name("assets") / "check.svg").as_posix())
 ICONS = {
     "Home": "M3 11l9-8 9 8v10h-6v-7H9v7H3z",
     "Statistics": "M4 20V10m8 10V4m8 16v-7",
@@ -176,7 +176,11 @@ class Illustration(QWidget):
             font = p.font()
             font.setPixelSize(11)
             p.setFont(font)
-            p.drawText(12, 10, self.window().address or "Bluetooth")
+            p.drawText(12, 10, display_address(self.window().address) or "Bluetooth")
+
+
+def display_address(address):
+    return "…" + address[-12:] if len(address) > 17 else address
 
 
 def saved_address():
@@ -567,7 +571,7 @@ class Window(QWidget):
             else:
                 metrics = self.devices.fontMetrics()
                 for device in candidates:
-                    suffix = f"   ·   {device.address}"
+                    suffix = f"   ·   {display_address(device.address)}"
                     width = self.devices.width() - 48 - metrics.horizontalAdvance(suffix)
                     name = metrics.elidedText(device.name, Qt.ElideRight, width)
                     self.devices.addItem(name + suffix, device.address)
@@ -724,7 +728,8 @@ class Window(QWidget):
             return
         self.last_display = display
         guide = offline or connecting
-        self.device_label.setText(self.address or "Not configured")
+        self.device_label.setText(display_address(self.address) or "Not configured")
+        self.device_label.setToolTip(self.address)
         self.change_pad.setVisible(bool(self.address) and not pad.ADDRESS and not c.sim)
         self.change_pad.setEnabled(offline and not (finishing or scanning or choosing))
         ready = offline and not finishing
@@ -823,7 +828,14 @@ if __name__ == "__main__":
     app.setDesktopFileName("local.stride.WalkingPad")
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    window = Window("--demo" in sys.argv)
+    smoke = "--smoke-test" in sys.argv
+    window = Window(smoke or "--demo" in sys.argv)
     window.show()
     with loop:
-        loop.run_forever()
+        if smoke:
+            from release.smoke import check
+
+            loop.run_until_complete(check(window))
+            window.close()
+        else:
+            loop.run_forever()
