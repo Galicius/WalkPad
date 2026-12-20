@@ -74,8 +74,9 @@ Hojica remembers the device after it receives valid status data. On later launch
 | Action | How it works |
 | --- | --- |
 | Start | Hold **Start** for one second. The pad counts down before moving. |
-| Change speed | Use **−0.5** or **+0.5** between 0.5 and 6.0 km/h. Wait for a steady speed in manual mode. |
+| Change speed | Use **−0.5** or **+0.5**. The pad range is 0.5 to 6.0 km/h, or the equivalent in mph. Wait for a steady speed in manual mode. |
 | Jump to a preset | Click **5**, **4**, or **3 km/h**. Choose **Edit** to change the three values, then **Save**. |
+| Choose speed units | Open **Settings → Speed unit** and choose **km/h** or **mph**. The controls and speed statistics update immediately. |
 | Pause and resume | Click **Pause** to save the current speed. Hold **Resume** for one second. The pad starts at its startup speed before Hojica requests the saved speed. |
 | End the walk | Click **Stop** or press **Esc** while Hojica has focus. This clears the saved speed. |
 | Keep controls visible | Enable **Settings → Always on top**. |
@@ -102,7 +103,7 @@ Drag a card to reorder it. Click a card to change what it shows. On either stati
 
 ## Local data and troubleshooting
 
-Hojica stores walks and samples in `walks.sqlite3`, card layouts in `layout.json`, speed presets in `presets.json`, and the saved Bluetooth address in `device.json`. The default folder depends on your platform.
+Hojica stores walks and samples in `walks.sqlite3`, card layouts in `layout.json`, speed presets in `presets.json`, the saved Bluetooth address in `device.json`, and the selected speed unit in `settings.json`. The default folder depends on your platform.
 
 - Linux uses `~/.local/share/hojica`.
 - Windows uses `%LOCALAPPDATA%\Hojica`.

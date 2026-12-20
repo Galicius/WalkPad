@@ -44,6 +44,14 @@ from dashboard import PAGES, Board, dropdown, layouts, tool
 from dashboard import STYLE as BOARD_STYLE
 from history import History, data_dir
 from pad import SPEEDS, Controller, Phase
+from units import (
+    SPEED_UNITS,
+    load_speed_unit,
+    preset_value,
+    save_speed_unit,
+    speed_number,
+    speed_value,
+)
 
 logger = logging.getLogger(__name__)
 WHITE = "#f4f4f4"
@@ -212,7 +220,7 @@ def load_presets():
 
 
 class Presets(QWidget):
-    def __init__(self, choose):
+    def __init__(self, choose, speed_unit="km/h"):
         super().__init__()
         self.setStyleSheet(BOARD_STYLE + """
             QComboBox { padding-right:10px }
@@ -221,6 +229,7 @@ class Presets(QWidget):
             QPushButton#preset:checked { background:#eee; color:#161616 }
         """)
         self.speeds = load_presets()
+        self.speed_unit = speed_unit
         self.buttons = []
         self.boxes = []
         self.stack = QStackedLayout(self)
@@ -232,7 +241,7 @@ class Presets(QWidget):
             layout.setSpacing(8)
             layout.setAlignment(Qt.AlignCenter)
         for i, speed in enumerate(self.speeds):
-            b = button(f"{speed / 10:g} km/h", "preset")
+            b = button(preset_value(speed / 10, speed_unit), "preset")
             b.setCheckable(True)
             b.clicked.connect(lambda _, i=i: choose(self.speeds[i]))
             self.buttons.append(b)
@@ -242,7 +251,7 @@ class Presets(QWidget):
             box.setMaxVisibleItems(4)
             box.setAccessibleName(f"Speed preset {i + 1}")
             for value in SPEEDS:
-                box.addItem(f"{value / 10:g} km/h", value)
+                box.addItem(preset_value(value / 10, speed_unit), value)
             self.boxes.append(box)
             edit.addWidget(box)
         row.addWidget(tool("Edit", self.edit))
@@ -254,6 +263,15 @@ class Presets(QWidget):
         for box, speed in zip(self.boxes, self.speeds):
             box.setCurrentIndex(box.findData(speed))
         self.stack.setCurrentIndex(1)
+
+    def set_speed_unit(self, unit):
+        self.speed_unit = unit
+        for b, box, speed in zip(self.buttons, self.boxes, self.speeds):
+            value = box.currentData() if self.stack.currentIndex() else speed
+            b.setText(preset_value(value / 10, unit))
+        for box in self.boxes:
+            for index, value in enumerate(SPEEDS):
+                box.setItemText(index, preset_value(value / 10, unit))
 
     def cancel(self):
         self.error = ""
@@ -292,6 +310,7 @@ class Window(QWidget):
     def __init__(self, demo=False):
         super().__init__()
         self.pad = Controller(demo)
+        self.speed_unit = load_speed_unit()
         self.address = "" if demo else pad.ADDRESS or saved_address()
         self.scan_task = None
         self.setup_error = ""
@@ -340,6 +359,18 @@ class Window(QWidget):
         self.change_pad.setStyleSheet(BOARD_STYLE)
         prefs.addWidget(self.change_pad)
         prefs.addSpacing(10)
+        speed_unit_row = QHBoxLayout()
+        speed_unit_label = QLabel("Speed unit")
+        speed_unit_label.setStyleSheet(f"color:{GREY}")
+        speed_unit_row.addWidget(speed_unit_label)
+        self.speed_unit_selector = dropdown()
+        self.speed_unit_selector.addItems(SPEED_UNITS)
+        self.speed_unit_selector.setCurrentText(self.speed_unit)
+        self.speed_unit_selector.setAccessibleName("Speed unit")
+        self.speed_unit_selector.setFixedWidth(92)
+        self.speed_unit_selector.currentTextChanged.connect(self.change_speed_unit)
+        speed_unit_row.addWidget(self.speed_unit_selector)
+        prefs.addLayout(speed_unit_row)
         self.pin = QCheckBox("Always on top")
         self.pin.toggled.connect(self.pin_window)
         prefs.addWidget(self.pin)
@@ -442,8 +473,8 @@ class Window(QWidget):
         dashboard.addStretch()
         speed = QHBoxLayout()
         speed.addStretch()
-        self.minus = button("−0.5", "adjust")
-        self.plus = button("+0.5", "adjust")
+        self.minus = button(f"−{speed_number(0.5, self.speed_unit)}", "adjust")
+        self.plus = button(f"+{speed_number(0.5, self.speed_unit)}", "adjust")
         self.minus.clicked.connect(lambda: self.pad.adjust(-5))
         self.plus.clicked.connect(lambda: self.pad.adjust(5))
         self.speed = label("", 84)
@@ -453,15 +484,18 @@ class Window(QWidget):
         speed.addWidget(self.plus)
         speed.addStretch()
         dashboard.addLayout(speed)
-        dashboard.addWidget(label("km/h", 16, GREY))
-        self.presets = Presets(self.choose_speed)
+        self.speed_unit_label = label(self.speed_unit, 16, GREY)
+        dashboard.addWidget(self.speed_unit_label)
+        self.presets = Presets(self.choose_speed, self.speed_unit)
         self.presets.stack.currentChanged.connect(self.refresh)
         dashboard.addWidget(self.presets)
         dashboard.addStretch()
         layout = layouts()
         self.home = Board(layout, True)
+        self.home.set_speed_unit(self.speed_unit)
         dashboard.addWidget(self.home)
         self.stats = Board(layout)
+        self.stats.set_speed_unit(self.speed_unit)
         self.pages.addWidget(self.stats)
         self.history = History(demo)
         self.stats.attach(self.history)
@@ -631,6 +665,24 @@ class Window(QWidget):
         self.pad.set_speed(speed)
         self.refresh()
 
+    def change_speed_unit(self, unit):
+        if unit not in SPEED_UNITS or unit == self.speed_unit:
+            return
+        try:
+            save_speed_unit(unit)
+        except OSError:
+            self.setup_error = "Speed unit could not be saved."
+            self.refresh()
+            return
+        self.speed_unit = unit
+        self.speed_unit_label.setText(unit)
+        self.minus.setText(f"−{speed_number(0.5, unit)}")
+        self.plus.setText(f"+{speed_number(0.5, unit)}")
+        self.presets.set_speed_unit(unit)
+        self.home.set_speed_unit(unit)
+        self.stats.set_speed_unit(unit)
+        self.refresh()
+
     def changeEvent(self, event):
         if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
             self.cancel()
@@ -724,7 +776,7 @@ class Window(QWidget):
         self.presets.refresh(c, t)
         self.history.observe(c.last_frame, t, c.phase)
         warning = c.warning or self.setup_error or self.history.error or self.presets.error
-        display = (bool(c.sim), c.phase, c.data, c.fresh, warning, scanning, choosing, finishing, self.address)
+        display = (bool(c.sim), c.phase, c.data, c.fresh, warning, scanning, choosing, finishing, self.address, self.speed_unit)
         if display == self.last_display:
             return
         self.last_display = display
@@ -797,7 +849,7 @@ class Window(QWidget):
         if phase == Phase.IDLE and t and t.mode != 1:
             status = "Select manual mode"
         if c.saved_speed:
-            status += f"  ·  {c.saved_speed / 10:.1f} km/h saved"
+            status += f"  ·  {speed_value(c.saved_speed / 10, self.speed_unit)} saved"
         if phase in (Phase.STARTING, Phase.RESUMING) and t and t.state in (7, 8, 9):
             status += f"  ·  {t.state - 6}"
         self.status.setText(status)
@@ -805,11 +857,11 @@ class Window(QWidget):
             "font-size:16px;color:"
             + (RED if phase in (Phase.STALE, Phase.UNKNOWN, Phase.STOPPING) else WHITE)
         )
-        self.speed.setText(f"{t.speed / 10:.1f}" if t else "–.–")
+        self.speed.setText(speed_number(t.speed / 10, self.speed_unit) if t else "–.–")
         self.live_info.setText(
             status
             if phase == Phase.PAUSED
-            else f"{status}    {self.speed.text()} km/h    "
+            else f"{status}    {speed_value(t.speed / 10, self.speed_unit) if t else '–.– ' + self.speed_unit}    "
         )
         if self.tab:
             self.heading.setText(PAGES[self.tab])

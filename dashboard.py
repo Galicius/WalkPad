@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from history import Snapshot, data_dir
+from units import convert_speed, speed_unit_title, speed_value, speed_zones
 
 STYLE = """
 QFrame#tile { background:#232324; border-radius:12px }
@@ -153,13 +154,17 @@ def clock(seconds):
     return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
-def basic(sec, steps, m, avg, peak):
+def title_for(key, unit):
+    return speed_unit_title(key, unit) or TITLES[key]
+
+
+def basic(sec, steps, m, avg, peak, unit="km/h"):
     return {
         "time": clock(sec),
         "steps": f"{steps:,}",
         "km": f"{m / 1000:.2f} km",
-        "avg": f"{avg:.1f} km/h" if avg else "—",
-        "peak": f"{peak:.1f} km/h" if peak else "—",
+        "avg": speed_value(avg, unit) if avg else "—",
+        "peak": speed_value(peak, unit) if peak else "—",
         "pace": clock(3600 / avg).removeprefix("00:") if avg else "—",
         "cad": f"{steps * 60 / sec:.1f}" if sec and steps else "—",
         "length": f"{m * 100 / steps:.1f} cm" if steps and m else "—",
@@ -170,7 +175,7 @@ def basic(sec, steps, m, avg, peak):
     }
 
 
-def summarize(snapshot: Snapshot):
+def summarize(snapshot: Snapshot, unit="km/h"):
     walks = snapshot.selected
     if not walks:
         return {}
@@ -178,7 +183,7 @@ def summarize(snapshot: Snapshot):
     steps = sum(w.steps for w in walks)
     m = sum(w.metres for w in walks)
     avg = sum(w.integral for w in walks) / sec
-    values = basic(sec, steps, m, avg, max(w.peak for w in walks))
+    values = basic(sec, steps, m, avg, max(w.peak for w in walks), unit)
     days = defaultdict(lambda: [0, 0, 0])
     weekdays = [0] * 7
     hours = [0] * 24
@@ -210,9 +215,9 @@ def summarize(snapshot: Snapshot):
         easy=clock(zones[0]),
         steady=clock(zones[1]),
         perwalk=clock(sec / len(walks)),
-        fast=f"{max(w.integral / w.seconds for w in walks):.1f} km/h",
+        fast=speed_value(max(w.integral / w.seconds for w in walks), unit),
         goal=str(sum(v[0] >= 10000 for v in days.values())),
-        zones=list(zip(["<2 km/h", "2 to <4", "4+ km/h"], [z / 60 for z in zones])),
+        zones=list(zip(speed_zones(unit), [z / 60 for z in zones])),
         week=list(zip(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], weekdays)),
         hours=[(f"{i:02}h", v) for i, v in enumerate(hours)],
     )
@@ -228,13 +233,20 @@ def summarize(snapshot: Snapshot):
         values[key] = [
             (
                 w.day.strftime("%d %b"),
-                w.seconds / 60 if key == "sessions" else w.integral / w.seconds,
+                w.seconds / 60
+                if key == "sessions"
+                else convert_speed(w.integral / w.seconds, unit),
             )
             for w in reversed(walks)
         ]
     series = snapshot.series
     for key, field in [("speed", "speed"), ("progress", "metres"), ("foot", "steps")]:
-        values[key] = [(clock(s.elapsed), getattr(s, field)) for s in series]
+        values[key] = [
+            (clock(s.elapsed), convert_speed(getattr(s, field), unit))
+            if key == "speed"
+            else (clock(s.elapsed), getattr(s, field))
+            for s in series
+        ]
     rhythm = []
     j = 0
     for s in series:
@@ -381,7 +393,7 @@ class Tile(QFrame):
         self.setToolTip("Drag to reorder · Click to customize")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
-        self.title = QLabel(TITLES[key])
+        self.title = QLabel(title_for(key, owner.speed_unit))
         self.title.setObjectName("muted")
         title_row = QHBoxLayout()
         grip = QLabel("⠿")
@@ -460,6 +472,7 @@ class Board(QWidget):
         super().__init__()
         self.pages = pages
         self.page = 0 if home else 1
+        self.speed_unit = "km/h"
         self.tiles = []
         self.values = {}
         self.selected = None
@@ -596,7 +609,7 @@ class Board(QWidget):
         if self.loaded != revision:
             self.loaded = revision
             self.future = self.history.request(
-                scope, lambda snap: (snap, summarize(snap))
+                scope, lambda snap: (snap, summarize(snap, self.speed_unit))
             )
 
     def render(self):
@@ -606,6 +619,15 @@ class Board(QWidget):
                 tile.value.update()
             else:
                 tile.value.setText(self.values.get(tile.key, "—"))
+
+    def set_speed_unit(self, unit):
+        self.speed_unit = unit
+        for tile in self.tiles:
+            tile.title.setText(title_for(tile.key, unit))
+        if getattr(self, "history", None) and self.page != 0:
+            self.reload()
+        else:
+            self.render()
 
     def home_data(self, t, walk):
         self.values = (
@@ -617,6 +639,7 @@ class Board(QWidget):
                 if walk
                 else (36 * t.distance / t.seconds if t.seconds else 0),
                 walk.peak if walk else None,
+                self.speed_unit,
             )
             if t
             else {}
