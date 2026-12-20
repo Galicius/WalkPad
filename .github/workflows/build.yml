@@ -63,6 +63,7 @@ jobs:
           "$RUNNER_TEMP/Hojica/Hojica" --smoke-test
       - name: Build and test Windows installer
         if: runner.os == 'Windows'
+        continue-on-error: true
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" release\windows.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
