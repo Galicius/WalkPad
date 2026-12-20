@@ -77,9 +77,9 @@ def output_directory(root: Path, name: str) -> Path:
     return path
 
 
-def write_json_line(handle, kind: str, **fields) -> None:
-    handle.write(json.dumps({"kind": kind, **fields}, sort_keys=True) + "\n")
-    handle.flush()
+def write_json_line(output, kind: str, **fields) -> None:
+    output.write(json.dumps({"kind": kind, **fields}, sort_keys=True) + "\n")
+    output.flush()
 
 
 async def scan() -> list[Candidate]:
