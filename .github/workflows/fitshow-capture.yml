@@ -1,0 +1,49 @@
+name: Build VEVOR S7Y FitShow capture
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e2a2a3c6c1a8ca946fbccac157f4c9f8ae
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: python -m pip install bleak==3.1.0 pyinstaller==6.22.3
+      - name: Build executable
+        run: python -m PyInstaller --noconfirm fitshow_capture.spec
+      - name: Smoke test executable
+        run: .\dist\FitShowCapture.exe --help
+      - name: Assemble ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item dist\FitShowCapture.exe package\
+          Copy-Item FITSHOW_CAPTURE.md package\
+          Copy-Item run_fitshow_capture.cmd package\
+          @'
+          VEVOR S7Y FitShow BLE capture
+
+          Double-click run_fitshow_capture.cmd. It launches the bundled FitShowCapture.exe.
+          Close FitShow and every other treadmill app first.
+          Use only the physical remote while the capture runs.
+          Send back the complete captures folder.
+
+          The program is read-only. It does not send treadmill protocol commands.
+          '@ | Set-Content package\START_HERE.txt
+          Compress-Archive -Path package\* -DestinationPath VEVOR-S7Y-FitShow-Capture-Windows.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: VEVOR-S7Y-FitShow-Capture-Windows
+          path: VEVOR-S7Y-FitShow-Capture-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
