@@ -47,6 +47,12 @@ jobs:
           python release/prepare.py
           python -m PyInstaller --noconfirm Hojica.spec
           mkdir packages
+      - name: Freeze Windows FitShow capture utility
+        if: runner.os == 'Windows'
+        run: python -m PyInstaller --noconfirm fitshow_capture.spec
+      - name: Add Windows FitShow capture utility to packages
+        if: runner.os == 'Windows'
+        run: Copy-Item dist\FitShowCapture.exe packages\FitShowCapture.exe
       - name: Package Linux and test extracted executable
         if: runner.os == 'Linux'
         run: |
