@@ -701,6 +701,7 @@ class Window(QWidget):
             self.scan_task.cancel()
         elif self.pad.busy:
             event.ignore()
+            self.closing = True
             self.halt()
         elif self.pad.active:
             event.ignore()
@@ -714,9 +715,12 @@ class Window(QWidget):
 
     def refresh(self):
         c = self.pad
-        if self.closing and not self.scan_task and not c.active:
-            self.close()
-            return
+        if self.closing and not self.scan_task:
+            if c.active and not c.busy:
+                c.disconnect()
+            if not c.active:
+                self.close()
+                return
         if self.hold is not None:
             began, phase = self.hold
             elapsed = monotonic() - began

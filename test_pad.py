@@ -92,6 +92,48 @@ class TestPad(unittest.TestCase):
             asyncio.set_event_loop(loop)
             loop.run_until_complete(self.exercise())
 
+    def test_close_running_walk(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_DATA_HOME=folder))
+        app = QApplication.instance() or QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        with QEventLoop(app) as loop:
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(self.exercise_close_running_walk())
+
+    async def exercise_close_running_walk(self):
+        w = Window(True)
+        w.show()
+        c = w.pad
+        c.sim.started = c.sim.last
+        c.sim.speed = 35
+        commands = []
+        exchange = c.sim.exchange
+
+        def record(command):
+            commands.append(command)
+            return exchange(command)
+
+        c.sim.exchange = record
+        w.link.click()
+
+        async def until(predicate):
+            async with asyncio.timeout(7):
+                while not predicate():
+                    await asyncio.sleep(0.04)
+
+        try:
+            await until(lambda: c.phase == Phase.RUNNING and w.history.walk)
+            self.assertFalse(w.close())
+            await until(lambda: not w.isVisible())
+            self.assertIn((1, 0), commands)
+        finally:
+            if c.task and not c.task.done():
+                c.task.cancel()
+                await asyncio.gather(c.task, return_exceptions=True)
+            if w.isVisible():
+                w.close()
+
     async def exercise(self):
         w = Window()
         w.show()
@@ -140,7 +182,7 @@ class TestPad(unittest.TestCase):
 
             c.sim.exchange = record
             w.minus.click()
-            self.assertFalse(w.close())
+            w.stop.click()
             await until(w.start.isEnabled)
             self.assertEqual(commands[0], (1, 0))
             self.assertNotIn((1, 10), commands)
